@@ -793,6 +793,54 @@ const commentedCondition = {
 }
 
 const sameLineElse = isAuthed.value ? route('register') : route('admin.users.index')
+
+function handOff() {
+    if (props.url_result_id) {
+        go(route('register'))
+    } else if (props.wizard_eligible && page.props.auth?.user) {
+        go(route('sites.index'), { replace: true })
+    }
+
+    if (
+        props.wizard_eligible &&
+        isAuthed.value
+    ) {
+        items.forEach((item) => {
+            go(route('sites.index'))
+        })
+    }
+
+    if ((isAuthed.value)) {
+        const label = '} {'
+        go(route('sites.index')) // a brace inside a string or comment: }
+    }
+
+    if (isAuthed.value) {
+        noop()
+    } else {
+        go(route('admin.users.index'))
+    }
+
+    if (isAuthed.value) {
+        noop()
+    }
+    go(route('admin.users.index'))
+
+    if (!isAuthed.value) {
+        go(route('admin.users.index'))
+    }
+
+    if (foo || page.props.auth.user) {
+        go(route('admin.users.index'))
+    }
+
+    if (page.props.auth.user === null) {
+        go(route('admin.users.index'))
+    }
+
+    // Ziggy would throw here for a guest: a comment is not a guard.
+    go(route('admin.users.index'))
+}
 </script>
 
 <template>
@@ -873,7 +921,7 @@ check('closure route resolves to routes/web.php:line and its render call', ($abo
 
 check('route() string literals are refs (PHP and Vue callers)',
     count(array_filter($qe6->refs('sites.index'), static fn (array $r): bool => str_ends_with($r['file'], 'SiteController.php'))) === 1
-    && count(array_filter($qe6->refs('sites.index'), static fn (array $r): bool => str_ends_with($r['file'], 'Features.vue'))) === 2
+    && count(array_filter($qe6->refs('sites.index'), static fn (array $r): bool => str_ends_with($r['file'], 'Features.vue'))) === 5
     && count(array_filter($qe6->refs('sites.index'), static fn (array $r): bool => str_ends_with($r['file'], 'SitesPageTest.php'))) === 1,
     json_encode($qe6->refs('sites.index')));
 
@@ -888,17 +936,20 @@ $adminCall = array_values(array_filter($featuresPage['route_calls'], static fn (
 check('page flags an admin route called from a guest page', $adminCall !== null && $adminCall['ziggy'] === 'admin' && $adminCall['guard'] === 'none', json_encode($adminCall));
 $sitesCalls = array_values(array_filter($featuresPage['route_calls'], static fn (array $c): bool => $c['name'] === 'sites.index'));
 $sitesCall = $sitesCalls[0] ?? null;
-check('page recognises an isAuthed ternary as a guard', count($sitesCalls) === 2 && $sitesCalls[0]['guard'] === 'guarded' && $sitesCalls[1]['guard'] === 'guarded', json_encode($sitesCalls));
+check('page recognises an isAuthed ternary as a guard', count($sitesCalls) >= 2 && $sitesCalls[0]['guard'] === 'guarded' && $sitesCalls[1]['guard'] === 'guarded', json_encode($sitesCalls));
+check('a script if/else-if block whose && condition requires the user guards its calls (one line, split over lines, nested callback, braces in strings)',
+    count($sitesCalls) === 5 && array_unique(array_column($sitesCalls, 'guard')) === ['guarded'],
+    json_encode($sitesCalls));
 $adminCalls = array_values(array_filter($featuresPage['route_calls'], static fn (array $c): bool => $c['name'] === 'admin.users.index'));
-check('an auth ternary guards only its signed-in branch: not the : branch, a negated or chained test, ??, or a commented condition',
-    count($adminCalls) === 9 && array_unique(array_column($adminCalls, 'guard')) === ['none'],
+check('an auth guard covers only signed-in code: not the : branch, the else block, after the block, a negated, || or compared test, ??, or a comment (incl. one saying Ziggy)',
+    count($adminCalls) === 15 && array_unique(array_column($adminCalls, 'guard')) === ['none'],
     json_encode($adminCalls));
 
 check('page accepts a Vue path too', $qe6->page('resources/js/Pages/Sites/Index.vue')['routes'][0]['name'] === 'sites.index');
 
 $z = $qe6->ziggyCheck();
 check('ziggy-check reports exactly the unguarded cross-audience call',
-    count($z['violations']) === 9 && array_unique(array_column($z['violations'], 'route')) === ['admin.users.index'] && $z['guarded'] === 2,
+    count($z['violations']) === 15 && array_unique(array_column($z['violations'], 'route')) === ['admin.users.index'] && $z['guarded'] === 5,
     json_encode($z));
 
 $tileSyms = $qe6->fileSymbols('resources/js/Components/StatTile.vue');
