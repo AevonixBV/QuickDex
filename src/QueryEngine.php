@@ -6,6 +6,9 @@ namespace QuickDex;
 
 final class QueryEngine
 {
+    /** A bare signed-in test as Vue pages write it; shared by the ternary and if-block guards. */
+    private const AUTH_OPERAND = '(?:(?:\$page|usePage\(\)|page)\.props\.auth\??\.user|props\.auth\??\.user|auth\??\.user|isAuthed(?:\.value)?|isAuthenticated(?:\.value)?|auth\.check\(\))';
+
     private \PDO $db;
 
     public function __construct(string $dbPath)
@@ -500,9 +503,11 @@ final class QueryEngine
      *  - `ziggy` in that window (the page ships its own route table with its props, the
      *    documented hand-off for pages a guest reaches before login);
      *  - the call sits in the signed-in (`?`) branch of an auth ternary, on one line or
-     *    split over two ({@see self::isInSignedInBranch()}).
+     *    split over two ({@see self::isInSignedInBranch()});
+     *  - the call sits inside the block of a `<script>` `if`/`else if` whose condition
+     *    requires a signed-in user ({@see self::isInSignedInIfBlock()}).
      * A declaration such as `const isAuthed = computed(...)` is never a guard, however
-     * close it sits.
+     * close it sits, and neither is a comment that mentions Ziggy.
      *
      * @param  list<string>  $lines
      */
@@ -513,7 +518,7 @@ final class QueryEngine
             return 'comment';
         }
 
-        if ($this->isInSignedInBranch($lines, $line, $name)) {
+        if ($this->isInSignedInBranch($lines, $line, $name) || $this->isInSignedInIfBlock($lines, $line, $name)) {
             return 'guarded';
         }
 
@@ -521,6 +526,11 @@ final class QueryEngine
         for ($i = $line - 1; $i >= max(0, $line - 26); $i--) {
             $candidate = $lines[$i] ?? '';
             if (preg_match('/^\s*(const|let|var|import|function)\b/', $candidate)) {
+                continue;
+            }
+            // A comment that says "Ziggy" guards nothing: only code (a prop or a route
+            // table handed to route()) does.
+            if (preg_match('#^\s*(//|/\*|\*|<!--)#', $candidate)) {
                 continue;
             }
             if (preg_match('/\bziggy\b/i', $candidate)) {
@@ -561,12 +571,7 @@ final class QueryEngine
     private function isInSignedInBranch(array $lines, int $line, string $name): bool
     {
         $callLine = $lines[$line - 1] ?? '';
-        $offset = null;
-        if ($name !== '' && preg_match('/\broute\(\s*[\'"]'.preg_quote($name, '/').'[\'"]/', $callLine, $m, PREG_OFFSET_CAPTURE)) {
-            $offset = $m[0][1];
-        } elseif (preg_match('/\broute\(/', $callLine, $m, PREG_OFFSET_CAPTURE)) {
-            $offset = $m[0][1];
-        }
+        $offset = $this->routeCallOffset($callLine, $name);
         if ($offset === null) {
             return false;
         }
@@ -586,9 +591,8 @@ final class QueryEngine
             $context = $previous.' '.ltrim($context);
         }
 
-        $operand = '(?:(?:\$page|usePage\(\)|page)\.props\.auth\??\.user|props\.auth\??\.user|auth\??\.user|isAuthed(?:\.value)?|isAuthenticated(?:\.value)?|auth\.check\(\))';
         $anchor = '(?:^|(?<![=!<>])[:=]|[(,{"\'`?]|\breturn)';
-        if (! preg_match_all('/'.$anchor.'\s*'.$operand.'\s*\?(?![?.])/', $context, $tests, PREG_OFFSET_CAPTURE)) {
+        if (! preg_match_all('/'.$anchor.'\s*'.self::AUTH_OPERAND.'\s*\?(?![?.])/', $context, $tests, PREG_OFFSET_CAPTURE)) {
             return false;
         }
         $last = end($tests[0]);
@@ -607,6 +611,227 @@ final class QueryEngine
         }
 
         return true;
+    }
+
+    /**
+     * True when the route() call sits, at any depth, inside the `{ ... }` block of an
+     * `if` or `else if` in the page's `<script>` whose condition requires a signed-in user:
+     *
+     *     } else if (props.wizard_eligible && page.props.auth?.user) {
+     *         router.visit(route('setup.show'))                       <- setup.show only
+     *
+     * The script text up to the call is read with strings and comments blanked, then walked
+     * backwards to each `{` still open at the call; the header before that brace must be
+     * `if (<condition>)`, which may span lines. Strict for the same reason as the ternary
+     * rule ({@see self::isAuthCondition()}): the `else` block of an auth `if`, a call after
+     * the block closed, a negated or `||` condition all stay unguarded. Shapes it misses
+     * (an early `return` for guests, an `if` without braces) report `none`: a false alarm.
+     *
+     * @param  list<string>  $lines
+     */
+    private function isInSignedInIfBlock(array $lines, int $line, string $name): bool
+    {
+        $callLine = $lines[$line - 1] ?? '';
+        $offset = $this->routeCallOffset($callLine, $name);
+        if ($offset === null) {
+            return false;
+        }
+
+        $scriptStart = null;
+        for ($i = $line - 2; $i >= 0; $i--) {
+            $candidate = $lines[$i] ?? '';
+            if (preg_match('#</script\s*>#i', $candidate)) {
+                return false;
+            }
+            if (preg_match('/<script\b/i', $candidate)) {
+                $scriptStart = $i + 1;
+                break;
+            }
+        }
+        if ($scriptStart === null) {
+            return false;
+        }
+
+        $prefix = implode("\n", array_slice($lines, $scriptStart, $line - 1 - $scriptStart));
+        $code = $this->blankStringsAndComments($prefix."\n".substr($callLine, 0, $offset));
+
+        $depth = 0;
+        for ($p = strlen($code) - 1; $p >= 0; $p--) {
+            $char = $code[$p];
+            if ($char === '}') {
+                $depth++;
+            } elseif ($char === '{') {
+                if ($depth > 0) {
+                    $depth--;
+
+                    continue;
+                }
+                $condition = $this->ifConditionBefore(substr($code, 0, $p));
+                if ($condition !== null && $this->isAuthCondition($condition)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /** The condition of an `if (...)` header that $head ends with, or null when it ends otherwise. */
+    private function ifConditionBefore(string $head): ?string
+    {
+        $head = rtrim($head);
+        if (! str_ends_with($head, ')')) {
+            return null;
+        }
+        $depth = 0;
+        for ($j = strlen($head) - 1; $j >= 0; $j--) {
+            if ($head[$j] === ')') {
+                $depth++;
+            } elseif ($head[$j] === '(' && --$depth === 0) {
+                if (! preg_match('/\bif$/', rtrim(substr($head, 0, $j)))) {
+                    return null;
+                }
+
+                return substr($head, $j + 1, strlen($head) - $j - 2);
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * True when the condition can only hold for a signed-in user: a chain joined by `&&`
+     * alone in which one link is a bare auth test (optionally `!!`-coerced or wrapped in
+     * parentheses). Any top-level `||`, `??` or ternary makes it false, and so does a
+     * negated or compared test (`!auth.user`, `auth.user === null`), because the link must
+     * be the auth test and nothing else.
+     */
+    private function isAuthCondition(string $condition): bool
+    {
+        $links = [];
+        $depth = 0;
+        $start = 0;
+        $length = strlen($condition);
+        for ($k = 0; $k < $length; $k++) {
+            $char = $condition[$k];
+            $next = $condition[$k + 1] ?? '';
+            if (str_contains('([{', $char)) {
+                $depth++;
+            } elseif (str_contains(')]}', $char)) {
+                $depth--;
+            } elseif ($depth === 0 && ($char.$next === '||' || $char.$next === '??')) {
+                return false;
+            } elseif ($depth === 0 && $char === '?' && $next !== '.') {
+                return false;
+            } elseif ($depth === 0 && $char.$next === '&&') {
+                $links[] = substr($condition, $start, $k - $start);
+                $start = $k + 2;
+                $k++;
+            }
+        }
+        $links[] = substr($condition, $start);
+
+        foreach ($links as $link) {
+            $link = trim($link);
+            while (preg_match('/^\((.*)\)$/s', $link, $m) && $this->isBalanced($m[1])) {
+                $link = trim($m[1]);
+            }
+            if (preg_match('/^(?:!!\s*)?'.self::AUTH_OPERAND.'$/', $link)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function isBalanced(string $text): bool
+    {
+        $depth = 0;
+        foreach (str_split($text) as $char) {
+            if ($char === '(') {
+                $depth++;
+            } elseif ($char === ')' && --$depth < 0) {
+                return false;
+            }
+        }
+
+        return $depth === 0;
+    }
+
+    /**
+     * $code with the contents of strings, template literals and comments replaced by
+     * spaces, so a brace or paren inside them never counts. Quotes stay; length and line
+     * breaks are kept. `${...}` inside a template literal is blanked with it.
+     */
+    private function blankStringsAndComments(string $code): string
+    {
+        $out = $code;
+        $length = strlen($code);
+        $state = null;
+        for ($k = 0; $k < $length; $k++) {
+            $char = $code[$k];
+            $next = $code[$k + 1] ?? '';
+            if ($state === null) {
+                if ($char === '/' && $next === '/') {
+                    $state = 'line';
+                    $out[$k] = ' ';
+                } elseif ($char === '/' && $next === '*') {
+                    $state = 'block';
+                    $out[$k] = ' ';
+                } elseif ($char === '\'' || $char === '"' || $char === '`') {
+                    $state = $char;
+                }
+
+                continue;
+            }
+            if ($state === 'line') {
+                if ($char === "\n") {
+                    $state = null;
+                } else {
+                    $out[$k] = ' ';
+                }
+
+                continue;
+            }
+            if ($state === 'block') {
+                if ($char === '*' && $next === '/') {
+                    $out[$k] = ' ';
+                    $out[$k + 1] = ' ';
+                    $k++;
+                    $state = null;
+                } elseif ($char !== "\n") {
+                    $out[$k] = ' ';
+                }
+
+                continue;
+            }
+            if ($char === '\\') {
+                $out[$k] = ' ';
+                if ($k + 1 < $length && $code[$k + 1] !== "\n") {
+                    $out[$k + 1] = ' ';
+                }
+                $k++;
+            } elseif ($char === $state) {
+                $state = null;
+            } elseif ($char !== "\n") {
+                $out[$k] = ' ';
+            }
+        }
+
+        return $out;
+    }
+
+    /** Byte offset of the route() call for $name on $callLine (any route() call if absent). */
+    private function routeCallOffset(string $callLine, string $name): ?int
+    {
+        if ($name !== '' && preg_match('/\broute\(\s*[\'"]'.preg_quote($name, '/').'[\'"]/', $callLine, $m, PREG_OFFSET_CAPTURE)) {
+            return (int) $m[0][1];
+        }
+        if (preg_match('/\broute\(/', $callLine, $m, PREG_OFFSET_CAPTURE)) {
+            return (int) $m[0][1];
+        }
+
+        return null;
     }
 
     /** @param list<string> $dirs  @return list<string> those that exist under the project root */
