@@ -42,6 +42,18 @@ export PATH="$PATH:$HOME/tools/QuickDex/bin"
 
 Add `C:\tools\QuickDex\bin` to your user PATH (System → Advanced → Environment Variables), then restart your terminal.
 
+`bin/` holds two Windows wrappers. PowerShell runs `quickdex.ps1`; cmd.exe and anything else runs `quickdex.bat`. PowerShell picks the `.ps1` when both sit in the same PATH folder. The `.ps1` exists because a `.bat` always runs inside cmd.exe: PowerShell drops your quotes from an argument without a space, so cmd.exe reads `quickdex grep 'a|b'` as a pipe into a program called `b` before the `.bat` even starts. The `.ps1` calls `php.exe` directly (never a `php.bat` shim such as Herd's), so `| & < > ^ ( )` pass through untouched.
+
+PowerShell only runs a `.ps1` when the execution policy allows it. The Windows default (`Restricted`) blocks it, and PowerShell then errors instead of falling back to the `.bat`. Allow local scripts once:
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
+
+Check with `Get-ExecutionPolicy -List`. Can't change the policy? Delete `bin/quickdex.ps1` and PowerShell uses the `.bat` again (with the quoting limits above).
+
+The `.ps1` finds php by `QUICKDEX_PHP` (full path to `php.exe`), then a `php.exe` on PATH, then by asking the `php` shim for its `PHP_BINARY`. It caches that answer in `%LOCALAPPDATA%\quickdex\php-path.txt` and refreshes it when the shim changes (a Herd PHP version switch).
+
 ### 3. Build a database for each project
 
 Run this once from each project root:
@@ -165,10 +177,11 @@ quickdex grep "TODO" --limit 50
 # yml/yaml searchable by default too — e.g. Docker/CI config
 quickdex grep "prometheus" --dir monitoring_config
 
-# A single pattern that genuinely needs shell-special characters (parens,
-# pipe, ampersand) needs PowerShell's stop-parsing token first, since those
-# are cmd.exe metacharacters the .bat wrapper's argument passthrough hits:
-quickdex grep --% "request()->all()" --dir app --ext php
+# Shell-special characters (pipe, parens, ampersand) need nothing extra in
+# PowerShell: quickdex.ps1 calls php.exe directly, so cmd.exe never parses them.
+# Only the .bat (cmd.exe, or PowerShell without quickdex.ps1) still needs the
+# pattern double-quoted. The old `--%` form keeps working with the .ps1.
+quickdex grep "request()->all()" --dir app --ext php
 ```
 
 Override the database path with an environment variable:
@@ -234,7 +247,8 @@ QuickDex/
     query.php        CLI entry point — queries the index
     ziggy-groups.php Helper: prints config/ziggy.php groups as JSON (run in a subprocess by the indexer)
     quickdex         Unix wrapper (Linux + macOS) — add to PATH
-    quickdex.bat     Windows wrapper — add bin/ to PATH
+    quickdex.bat     Windows wrapper for cmd.exe — add bin/ to PATH
+    quickdex.ps1     Windows wrapper for PowerShell (runs before the .bat; needs execution policy RemoteSigned)
   src/
     SourceIndexer.php   Walks source files and writes to SQLite
     QueryEngine.php     Reads from SQLite and returns results
