@@ -15,7 +15,7 @@ metadata:
 
 Query the index first; Read a file only when the index can't answer. Run `quickdex <command> [args]` (fallback: `php QuickDex/bin/query.php <command> [args]`).
 
-**Windows: run it from PowerShell, not Bash.** `php` is usually not on Bash's PATH there, so the call fails silently and wastes a turn.
+**Windows: run it from PowerShell, not Bash.** `php` is usually not on Bash's PATH there, so the call fails silently and wastes a turn. PowerShell runs `bin/quickdex.ps1`; if it says `running scripts is disabled`, ask the user to run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
 
 ## Instead of X → run Y
 
@@ -40,7 +40,7 @@ Query the index first; Read a file only when the index can't answer. Run `quickd
 - `body` caps at 10 matches / 400 lines. For a common name (`store`, `index`) use `--limit N`, or `def` first to pick the class. Use `def` + a ranged Read only when you need lines around the symbol.
 - Run independent lookups as parallel calls in one message.
 - "Is feature X built?" → `git log --oneline -20`, then one `ls` of the expected files, then `patch` only the 2–3 riskiest points. Don't verify every item.
-- QuickDex `grep` is a case-insensitive literal substring match, not a regex. Use separate args for OR (`"a|b"` is also split). Lockfiles/`*.min.*` are skipped unless `--all`. A pattern with `( ) | &` needs PowerShell's `--%` first: `quickdex grep --% "request()->all()"`.
+- QuickDex `grep` is a case-insensitive literal substring match, not a regex. Use separate args for OR (`"a|b"` is also split). Lockfiles/`*.min.*` are skipped unless `--all`. In PowerShell `( ) | &` need nothing extra (`quickdex.ps1` calls php.exe directly); from cmd.exe double-quote the pattern.
 - `ziggy-check` after editing a Vue page's `route()` calls or `config/ziggy.php`. Exit 2 = a page will throw.
 
 ## What the index knows
